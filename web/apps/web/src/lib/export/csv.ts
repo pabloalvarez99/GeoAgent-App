@@ -62,8 +62,9 @@ export function exportSurveyCsv(drillHoles: GeoDrillHole[]): string {
   const header = ['BHID', 'AT', 'AZ', 'DIP'];
   const rows: (string | number)[][] = [];
   for (const d of drillHoles) {
-    const az  = fv(d.azimuth)    || 0;
-    const dip = fv(d.inclination) || -90;
+    const az  = d.azimuth ?? 0;
+    // 0 es un sondaje horizontal: con || salía como vertical.
+    const dip = d.inclination ?? -90;
     const eoh = d.actualDepth ?? d.plannedDepth ?? 0;
     // Collar reading (depth 0)
     rows.push([d.holeId, 0, az, dip]);

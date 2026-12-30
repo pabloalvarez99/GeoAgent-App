@@ -2,23 +2,15 @@
 
 import { use, useState, useCallback } from 'react';
 import Link from 'next/link';
-import { read, utils } from 'xlsx';
 import { ArrowLeft, Upload, FileSpreadsheet, CheckCircle2, XCircle, AlertTriangle, FileDown, ChevronDown, ChevronUp } from 'lucide-react';
 import { useAuth } from '@/lib/firebase/auth';
 import { useDrillHoles } from '@/lib/hooks/use-drillholes';
 import { createStation, createDrillHole, saveDrillInterval } from '@/lib/firebase/firestore';
+import { parseFile, parseIntervalFile, TEMPLATES, type ParseResult } from '@/lib/data/import-rows';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-
-// ── Tipos de resultado ───────────────────────────────────────────────────────
-type RowError = { row: number; field: string; message: string; value: string };
-
-interface ParseResult {
-  valid: any[];
-  errors: RowError[];
-}
 
 // ── Columnas de preview por tab ──────────────────────────────────────────────
 const PREVIEW_COLUMNS = {
@@ -45,178 +37,10 @@ const PREVIEW_COLUMNS = {
   ],
 } as const;
 
-// ── Validación de filas ──────────────────────────────────────────────────────
-function validateStationRow(row: any, index: number): { data: any } | { error: RowError } {
-  const code = String(row['code'] ?? row['codigo'] ?? row['station'] ?? '').trim();
-  const lat = parseFloat(row['latitude'] ?? row['latitud'] ?? row['lat']);
-  const lon = parseFloat(row['longitude'] ?? row['longitud'] ?? row['lon'] ?? row['lng']);
-  if (!code) return { error: { row: index + 2, field: 'code', message: 'campo requerido vacío', value: '' } };
-  if (isNaN(lat) || lat < -90 || lat > 90)
-    return { error: { row: index + 2, field: 'latitude', message: 'latitud inválida (debe ser -90 a 90)', value: String(row['latitude'] ?? row['latitud'] ?? row['lat'] ?? '').slice(0, 40) } };
-  if (isNaN(lon) || lon < -180 || lon > 180)
-    return { error: { row: index + 2, field: 'longitude', message: 'longitud inválida (debe ser -180 a 180)', value: String(row['longitude'] ?? row['longitud'] ?? row['lon'] ?? row['lng'] ?? '').slice(0, 40) } };
-  return {
-    data: {
-      code,
-      latitude: lat,
-      longitude: lon,
-      altitude: parseFloat(row['altitude'] ?? row['altitud'] ?? row['elev'] ?? '') || undefined,
-      date: String(row['date'] ?? row['fecha'] ?? new Date().toISOString().split('T')[0]),
-      geologist: String(row['geologist'] ?? row['geologo'] ?? row['geólogo'] ?? '').trim() || 'Importado',
-      description: String(row['description'] ?? row['descripcion'] ?? row['descripción'] ?? '').trim() || '',
-      weatherConditions: String(row['weatherConditions'] ?? row['clima'] ?? '').trim() || undefined,
-    },
-  };
-}
-
-function validateDrillHoleRow(row: any, index: number): { data: any } | { error: RowError } {
-  const holeId = String(row['holeId'] ?? row['hole_id'] ?? row['id_sondaje'] ?? row['sondaje'] ?? '').trim();
-  const lat = parseFloat(row['latitude'] ?? row['latitud'] ?? row['lat']);
-  const lon = parseFloat(row['longitude'] ?? row['longitud'] ?? row['lon'] ?? row['lng']);
-  const plannedDepth = parseFloat(row['plannedDepth'] ?? row['planned_depth'] ?? row['profundidad'] ?? row['depth'] ?? '');
-  if (!holeId) return { error: { row: index + 2, field: 'holeId', message: 'campo requerido vacío', value: '' } };
-  if (isNaN(lat) || lat < -90 || lat > 90)
-    return { error: { row: index + 2, field: 'latitude', message: 'latitud inválida', value: String(row['latitude'] ?? row['latitud'] ?? row['lat'] ?? '').slice(0, 40) } };
-  if (isNaN(lon) || lon < -180 || lon > 180)
-    return { error: { row: index + 2, field: 'longitude', message: 'longitud inválida', value: String(row['longitude'] ?? row['longitud'] ?? row['lon'] ?? row['lng'] ?? '').slice(0, 40) } };
-  if (isNaN(plannedDepth) || plannedDepth <= 0)
-    return { error: { row: index + 2, field: 'plannedDepth', message: 'profundidad planificada inválida (debe ser > 0)', value: String(row['plannedDepth'] ?? row['planned_depth'] ?? row['profundidad'] ?? row['depth'] ?? '').slice(0, 40) } };
-  return {
-    data: {
-      holeId,
-      latitude: lat,
-      longitude: lon,
-      altitude: parseFloat(row['altitude'] ?? row['altitud'] ?? '') || undefined,
-      azimuth: parseFloat(row['azimuth'] ?? row['azimut'] ?? '0') || 0,
-      inclination: parseFloat(row['inclination'] ?? row['inclinacion'] ?? row['inclinación'] ?? '-90') || -90,
-      plannedDepth,
-      actualDepth: parseFloat(row['actualDepth'] ?? row['actual_depth'] ?? row['profundidad_real'] ?? '') || undefined,
-      type: String(row['type'] ?? row['tipo'] ?? 'DDH').trim(),
-      status: String(row['status'] ?? row['estado'] ?? 'Planificado').trim(),
-      geologist: String(row['geologist'] ?? row['geologo'] ?? row['geólogo'] ?? '').trim() || 'Importado',
-      startDate: String(row['startDate'] ?? row['fecha_inicio'] ?? '').trim() || undefined,
-      endDate: String(row['endDate'] ?? row['fecha_fin'] ?? '').trim() || undefined,
-      notes: String(row['notes'] ?? row['notas'] ?? '').trim() || undefined,
-    },
-  };
-}
-
-function validateIntervalRow(
-  row: any,
-  index: number,
-  holeIdToDocId: Record<string, string>,
-): { data: any } | { error: RowError } {
-  const rawHoleId = String(
-    row['HoleID'] ?? row['holeId'] ?? row['hole_id'] ?? row['SondajeID'] ?? row['sondaje'] ?? '',
-  ).trim();
-  if (!rawHoleId) return { error: { row: index + 2, field: 'HoleID', message: 'campo requerido vacío', value: '' } };
-  const drillHoleId = holeIdToDocId[rawHoleId];
-  if (!drillHoleId)
-    return { error: { row: index + 2, field: 'HoleID', message: 'sondaje no existe en este proyecto', value: rawHoleId.slice(0, 40) } };
-
-  const fromDepth = parseFloat(row['From'] ?? row['from'] ?? row['Desde'] ?? row['desde'] ?? '');
-  const toDepth = parseFloat(row['To'] ?? row['to'] ?? row['Hasta'] ?? row['hasta'] ?? '');
-  if (isNaN(fromDepth) || fromDepth < 0)
-    return { error: { row: index + 2, field: 'From', message: 'profundidad inicial inválida', value: String(row['From'] ?? row['from'] ?? row['Desde'] ?? '').slice(0, 40) } };
-  if (isNaN(toDepth))
-    return { error: { row: index + 2, field: 'To', message: 'profundidad final inválida', value: String(row['To'] ?? row['to'] ?? row['Hasta'] ?? '').slice(0, 40) } };
-  if (fromDepth >= toDepth)
-    return { error: { row: index + 2, field: 'From/To', message: `"Desde" debe ser menor que "Hasta"`, value: `${fromDepth} ≥ ${toDepth}` } };
-
-  const rockType = String(row['RockType'] ?? row['TipoRoca'] ?? row['rockType'] ?? row['tipo_roca'] ?? '').trim();
-  const rockGroup = String(row['RockGroup'] ?? row['GrupoRoca'] ?? row['rockGroup'] ?? row['grupo_roca'] ?? '').trim();
-  if (!rockType) return { error: { row: index + 2, field: 'RockType', message: 'campo requerido vacío', value: '' } };
-  if (!rockGroup) return { error: { row: index + 2, field: 'RockGroup', message: 'campo requerido vacío', value: '' } };
-
-  const color = String(row['Color'] ?? row['color'] ?? '').trim();
-  const texture = String(row['Texture'] ?? row['Textura'] ?? row['texture'] ?? '').trim();
-  const grainSize = String(row['GrainSize'] ?? row['Tamano'] ?? row['Tamaño'] ?? row['grainSize'] ?? '').trim();
-  const mineralogy = String(row['Mineralogy'] ?? row['Mineralogia'] ?? row['Mineralogía'] ?? row['mineralogy'] ?? '').trim();
-
-  const rqd = parseFloat(row['RQD'] ?? row['rqd'] ?? '');
-  const recovery = parseFloat(row['Recovery'] ?? row['Recuperacion'] ?? row['Recuperación'] ?? row['recovery'] ?? '');
-
-  return {
-    data: {
-      drillHoleId,
-      fromDepth,
-      toDepth,
-      rockType,
-      rockGroup,
-      color: color || 'Sin color',
-      texture: texture || 'Sin textura',
-      grainSize: grainSize || 'Media',
-      mineralogy: mineralogy || '',
-      alteration: String(row['Alteration'] ?? row['Alteracion'] ?? row['Alteración'] ?? row['alteration'] ?? '').trim() || undefined,
-      alterationIntensity: String(row['AlterationIntensity'] ?? row['IntensidadAlteracion'] ?? row['alterationIntensity'] ?? '').trim() || undefined,
-      mineralization: String(row['Mineralization'] ?? row['Mineralizacion'] ?? row['Mineralización'] ?? row['mineralization'] ?? '').trim() || undefined,
-      mineralizationPercent: isNaN(parseFloat(row['MineralizationPercent'] ?? row['PorcMineralizacion'] ?? '')) ? undefined : parseFloat(row['MineralizationPercent'] ?? row['PorcMineralizacion'] ?? ''),
-      rqd: isNaN(rqd) ? undefined : rqd,
-      recovery: isNaN(recovery) ? undefined : recovery,
-      notes: String(row['Notes'] ?? row['Notas'] ?? row['notes'] ?? '').trim() || undefined,
-    },
-  };
-}
-
-function parseFile(file: File, type: 'stations' | 'drillholes'): Promise<ParseResult> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const data = new Uint8Array(e.target!.result as ArrayBuffer);
-        const workbook = read(data, { type: 'array' });
-        const sheet = workbook.Sheets[workbook.SheetNames[0]];
-        const rows: any[] = utils.sheet_to_json(sheet);
-
-        const valid: any[] = [];
-        const errors: RowError[] = [];
-
-        rows.forEach((row, i) => {
-          const result = type === 'stations'
-            ? validateStationRow(row, i)
-            : validateDrillHoleRow(row, i);
-          if ('data' in result) valid.push(result.data);
-          else errors.push(result.error);
-        });
-
-        resolve({ valid, errors });
-      } catch {
-        resolve({ valid: [], errors: [{ row: 0, field: 'archivo', message: 'No se pudo leer el archivo. Verifica que sea .xlsx o .csv válido.', value: file.name.slice(0, 40) }] });
-      }
-    };
-    reader.readAsArrayBuffer(file);
-  });
-}
-
-function parseIntervalFile(file: File, holeIdToDocId: Record<string, string>): Promise<ParseResult> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const data = new Uint8Array(e.target!.result as ArrayBuffer);
-        const workbook = read(data, { type: 'array' });
-        const sheet = workbook.Sheets[workbook.SheetNames[0]];
-        const rows: any[] = utils.sheet_to_json(sheet);
-        const valid: any[] = [];
-        const errors: RowError[] = [];
-        rows.forEach((row, i) => {
-          const result = validateIntervalRow(row, i, holeIdToDocId);
-          if ('data' in result) valid.push(result.data);
-          else errors.push(result.error);
-        });
-        resolve({ valid, errors });
-      } catch {
-        resolve({ valid: [], errors: [{ row: 0, field: 'archivo', message: 'No se pudo leer el archivo. Verifica que sea .xlsx o .csv válido.', value: file.name.slice(0, 40) }] });
-      }
-    };
-    reader.readAsArrayBuffer(file);
-  });
-}
-
 // ── Descarga de plantilla CSV ────────────────────────────────────────────────
 function downloadTemplate(filename: string, headers: string[], exampleRow: string[]): void {
   const csvContent = [headers.join(','), exampleRow.join(',')].join('\n');
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob(['\uFEFF', csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -224,24 +48,6 @@ function downloadTemplate(filename: string, headers: string[], exampleRow: strin
   a.click();
   URL.revokeObjectURL(url);
 }
-
-const TEMPLATES = {
-  stations: {
-    filename: 'plantilla_estaciones.csv',
-    headers: ['Codigo', 'Geologo', 'Descripcion', 'Latitud', 'Longitud', 'Altitud', 'Fecha', 'CondicionesClima'],
-    example: ['EST-001', 'Juan Perez', 'Afloramiento granítico', '-33.4569', '-70.6483', '850', '2026-04-15', 'Despejado'],
-  },
-  drillholes: {
-    filename: 'plantilla_sondajes.csv',
-    headers: ['HoleID', 'Tipo', 'Geologo', 'Latitud', 'Longitud', 'Altitud', 'Azimut', 'Inclinacion', 'ProfPlanificada', 'Estado', 'Notas'],
-    example: ['DDH-001', 'Diamantina', 'Ana Lopez', '-33.4571', '-70.6480', '855', '270', '-60', '200', 'En Progreso', 'Inicio de campaña'],
-  },
-  intervals: {
-    filename: 'plantilla_intervalos.csv',
-    headers: ['HoleID', 'Desde', 'Hasta', 'TipoRoca', 'GrupoRoca', 'Color', 'Textura', 'TamanoGrano', 'Mineralogia', 'RQD', 'Recuperacion', 'Notas'],
-    example: ['DDH-001', '0', '5.5', 'Andesita', 'Ignea', 'Gris Medio', 'Afanitica', 'Fina', 'Cuarzo Plagioclasa', '85', '92', 'Zona alterada'],
-  },
-} as const;
 
 // ── Componente principal ─────────────────────────────────────────────────────
 export default function ImportPage({ params }: { params: Promise<{ id: string }> }) {
@@ -367,7 +173,7 @@ export default function ImportPage({ params }: { params: Promise<{ id: string }>
             ) : tab === 'drillholes' ? (
               <p className="text-xs font-mono text-muted-foreground">
                 <span className="text-foreground">holeId</span>, <span className="text-foreground">latitude</span>, <span className="text-foreground">longitude</span>, <span className="text-foreground">plannedDepth</span>
-                {' '}— opcionales: azimuth, inclination, actualDepth, type, status, geologist, startDate, endDate, notes
+                {' '}— opcionales: azimuth (0 si falta), inclination (-90, vertical, si falta), actualDepth, type, status, geologist, startDate, endDate, notes
               </p>
             ) : (
               <p className="text-xs font-mono text-muted-foreground">
