@@ -11,6 +11,7 @@ export function rockColor(group: string): string {
   return ROCK_GROUP_COLOR[group] ?? '#64748b';
 }
 
+/** Ejes de la escena, los mismos de localCoords: +x este, +y arriba, -z norte. */
 export function azimuthInclinationToVector(azimuthDeg: number, inclinationDeg: number): THREE.Vector3 {
   const az = THREE.MathUtils.degToRad(azimuthDeg);
   const inc = THREE.MathUtils.degToRad(inclinationDeg);
@@ -18,7 +19,7 @@ export function azimuthInclinationToVector(azimuthDeg: number, inclinationDeg: n
   return new THREE.Vector3(
     Math.sin(az) * horiz,
     Math.sin(inc),
-    Math.cos(az) * horiz,
+    -Math.cos(az) * horiz,
   ).normalize();
 }
 

@@ -41,8 +41,8 @@ export function CrossSection2D({ flat, axis, depth, thickness, onClose, onSelect
       ? H - M - offV - (v - bounds.vmin) * scale
       : M + offV + (v - bounds.vmin) * scale;
 
-  const uLabel = axis === 'ns' ? 'Z (norte, m)' : axis === 'ew' ? 'X (este, m)' : 'X (este, m)';
-  const vLabel = vIsElev ? 'Elevación Y (m)' : 'Z (norte, m)';
+  const uLabel = axis === 'ns' ? 'Z (sur, m)' : axis === 'ew' ? 'X (este, m)' : 'X (este, m)';
+  const vLabel = vIsElev ? 'Elevación Y (m)' : 'Z (sur, m)';
   const title =
     axis === 'ns'
       ? `Sección N-S @ X = ${depth.toFixed(1)} m${thickness > 0 ? ` · slab ±${(thickness / 2).toFixed(1)} m` : ''}`
